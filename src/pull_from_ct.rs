@@ -59,7 +59,7 @@ pub enum CTApiError {
     GetAppointments(reqwest::Error),
     Deserialize,
     Utf8Decode,
-    ParseTime(chrono::ParseError),
+    ParseTime(chrono::ParseError, String),
     NoCalculatedDateTimeOnDay(i64, String),
     NoCalculatedDateTime(i64),
 }
@@ -78,10 +78,10 @@ impl core::fmt::Display for CTApiError {
             Self::Utf8Decode => {
                 write!(f, "Cannot decode the message bytes as utf-8.")
             }
-            Self::ParseTime(e) => {
+            Self::ParseTime(e, s) => {
                 write!(
                     f,
-                    "Cannot parse a time contained in CTs response. chrono Error: {e}."
+                    "Cannot parse a time contained in CTs response. chrono Error: {e}. response from CT: {s}."
                 )
             }
             Self::NoCalculatedDateTimeOnDay(appointment, day) => {
@@ -303,12 +303,50 @@ async fn get_relevant_bookings(
                     booking_id: x.base.id,
                     resource_id: x.base.resource.id,
                     start_time: chrono::DateTime::parse_from_rfc3339(&start_date)
-                        .map_err(CTApiError::ParseTime)?
+                        // time can be Datetime or Date. Set datetime == start of day on all-day
+                        // events
+                        .or_else(|e| {
+                            if chrono::format::ParseErrorKind::TooShort == e.kind() {
+                                let naive =
+                                    chrono::NaiveDate::parse_from_str(&start_date, "%Y-%m-%d")?;
+                                Ok(chrono::DateTime::from_naive_utc_and_offset(
+                                    chrono::NaiveDateTime::new(
+                                        naive,
+                                        chrono::NaiveTime::from_hms_opt(0, 0, 0)
+                                            .expect("statically good time"),
+                                    ),
+                                    chrono::FixedOffset::east_opt(0)
+                                        .expect("statically good offset"),
+                                ))
+                            } else {
+                                Err(e)
+                            }
+                        })
+                        .map_err(|e| CTApiError::ParseTime(e, start_date))?
                         // we get the date from CT with an unknown offset, and need to cast to UTC
                         // (actually, CT seems to always return UTC, but this is not part of a stably documented API)
                         .into(),
                     end_time: chrono::DateTime::parse_from_rfc3339(&end_date)
-                        .map_err(CTApiError::ParseTime)?
+                        // time can be Datetime or Date. Set datetime == end of day on all-day
+                        // events
+                        .or_else(|e| {
+                            if chrono::format::ParseErrorKind::TooShort == e.kind() {
+                                let naive =
+                                    chrono::NaiveDate::parse_from_str(&end_date, "%Y-%m-%d")?;
+                                Ok(chrono::DateTime::from_naive_utc_and_offset(
+                                    chrono::NaiveDateTime::new(
+                                        naive,
+                                        chrono::NaiveTime::from_hms_opt(23, 59, 59)
+                                            .expect("statically good time"),
+                                    ),
+                                    chrono::FixedOffset::east_opt(0)
+                                        .expect("statically good offset"),
+                                ))
+                            } else {
+                                Err(e)
+                            }
+                        })
+                        .map_err(|e| CTApiError::ParseTime(e, end_date))?
                         .into(),
                 })
             }),
