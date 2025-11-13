@@ -1,7 +1,7 @@
 [package]
 name = "room-overview"
-version = "0.4.0"
-edition = "2021"
+version = "0.5.0"
+edition = "2024"
 authors = ["Jonathan Schleucher"]
 keywords = ["churchtools"]
 license = "MIT-0"
@@ -16,7 +16,7 @@ axum = "0.7.5"
 axum-server = { version = "0.7.1", features = ["tls-rustls"] }
 chrono = { version = "0.4.38", features = ["clock", "now", "serde"] }
 itertools = "0.13.0"
-reqwest = { version = "0.12.7", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12.7", default-features = false, features = ["cookies", "rustls-tls"] }
 # only so that we can install a default crypto provider.
 # used only transitively by some other dependencies
 rustls = { version = "0.23.13", default-features = false, features = ["ring"]}

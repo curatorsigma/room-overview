@@ -130,7 +130,7 @@ async fn main() -> Result<(), Box<dyn core::error::Error>> {
     let (tx, rx) = tokio::sync::watch::channel(InShutdown::No);
 
     // start the data-gatherer
-    let gatherer_handle = tokio::spawn(pull_from_ct::keep_db_up_to_date(config.clone(), rx));
+    let gatherer_handle = tokio::spawn(pull_from_ct::keep_db_up_to_date(config.clone(), rx, tx.clone()));
 
     // start the Signal handler
     let signal_handle = tokio::spawn(signal_handler(tx.subscribe(), tx.clone()));
