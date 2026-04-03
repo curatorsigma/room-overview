@@ -6,3 +6,5 @@
 
 # Other
 
+# Bugs
+- Compile error when DB file doesn't exist yet
