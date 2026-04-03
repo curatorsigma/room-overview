@@ -3,9 +3,9 @@ use std::{fs::read_to_string, path::Path};
 use axum_server::tls_rustls::RustlsConfig;
 use serde::Deserialize;
 use sqlx::{Pool, Sqlite, SqlitePool};
-use tracing::{event, Level};
+use tracing::{Level, event};
 
-use crate::BOOKING_DATABASE_NAME;
+use crate::{BOOKING_DATABASE_NAME, CONFIG_PATH};
 
 #[derive(Debug)]
 pub(crate) enum ConfigError {
@@ -33,6 +33,11 @@ impl core::fmt::Display for ConfigError {
     }
 }
 impl core::error::Error for ConfigError {}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct DisplayConfig {
+    pub lead_time_min: i64,
+}
 
 #[derive(Debug, Deserialize)]
 struct WebConfigData {
@@ -87,6 +92,7 @@ struct ConfigData {
     pub log_level: String,
     pub rooms: Vec<RoomConfig>,
     pub web: WebConfigData,
+    pub display: DisplayConfig,
 }
 #[derive(Debug)]
 pub(crate) struct Config {
@@ -95,6 +101,7 @@ pub(crate) struct Config {
     pub log_level: String,
     pub rooms: Vec<RoomConfig>,
     pub web: WebConfig,
+    pub display: DisplayConfig,
 }
 impl Config {
     async fn try_from_config_data(value: ConfigData) -> Result<Self, ConfigError> {
@@ -111,11 +118,12 @@ impl Config {
             log_level: value.log_level,
             rooms: value.rooms,
             web: WebConfig::try_from_web_config_data(value.web).await?,
+            display: value.display,
         })
     }
 
     pub async fn create() -> Result<Config, ConfigError> {
-        let path = Path::new("/etc/room-overview/config.toml");
+        let path = Path::new(CONFIG_PATH);
         let content = read_to_string(path).map_err(ConfigError::ConfigFileRead)?;
         let config_data: ConfigData = toml::from_str(&content).map_err(ConfigError::TomlParse)?;
         Self::try_from_config_data(config_data).await

@@ -37,3 +37,6 @@ tls_cert_file = "/etc/ssl/room-overview/room-overview.crt"
 # OPTIONAL DEFAULT DO NOT USE HTTPS
 tls_key_file = "/etc/ssl/room-overview/room-overview.key"
 
+[display]
+# time the event will be shown before it begins
+lead_time_min = 120

@@ -1,11 +1,13 @@
+#![allow(unused, non_snake_case)]
+
 use core::str::FromStr;
 use std::sync::Arc;
 
 use chrono::Utc;
 
 use tracing::{debug, error, info};
+use tracing_subscriber::{EnvFilter, prelude::*};
 use tracing_subscriber::{filter, fmt::format::FmtSpan};
-use tracing_subscriber::{prelude::*, EnvFilter};
 
 mod config;
 mod db;
@@ -13,6 +15,9 @@ mod pull_from_ct;
 mod web;
 
 pub(crate) const BOOKING_DATABASE_NAME: &str = ".bookings.db";
+//FIXME: test only
+//pub(crate) const CONFIG_PATH: &str = "/etc/room-overview/config.toml";
+pub(crate) const CONFIG_PATH: &str = "config.toml";
 
 /// A single booking for a room
 #[derive(Debug, PartialEq)]
@@ -130,20 +135,21 @@ async fn main() -> Result<(), Box<dyn core::error::Error>> {
     let (tx, rx) = tokio::sync::watch::channel(InShutdown::No);
 
     // start the data-gatherer
-    let gatherer_handle = tokio::spawn(pull_from_ct::keep_db_up_to_date(config.clone(), rx, tx.clone()));
+    //let gatherer_handle = tokio::spawn(pull_from_ct::keep_db_up_to_date(config.clone(), rx, tx.clone()));
 
     // start the Signal handler
-    let signal_handle = tokio::spawn(signal_handler(tx.subscribe(), tx.clone()));
+    //let signal_handle = tokio::spawn(signal_handler(tx.subscribe(), tx.clone()));
 
     // start the web server
     let web_server = web::run_web_server(config.clone(), tx.subscribe(), tx.clone());
 
     // Join both tasks
-    let (gather_res, signal_res, web_res) =
-        tokio::join!(gatherer_handle, signal_handle, web_server,);
-    gather_res?;
-    signal_res??;
-    web_res?;
+    //let (gather_res, signal_res, web_res) = tokio::join!(gatherer_handle, signal_handle, web_server,);
+    //let web_res = tokio::join!(web_server);
+    //gather_res?;
+    //signal_res??;
+
+    web_server.await;
 
     Ok(())
 }

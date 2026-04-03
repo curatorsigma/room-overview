@@ -8,17 +8,17 @@ use core::{str::FromStr, time::Duration};
 use std::sync::Arc;
 
 use axum::{
-    http::{header, HeaderMap, StatusCode},
+    Extension, Router,
+    http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse},
     routing::get,
-    Extension, Router,
 };
-use tracing::{debug, event, warn, Level};
+use tracing::{Level, debug, event, warn};
 
 use crate::{
+    Booking, InShutdown,
     config::{Config, RoomConfig},
     db::get_bookings_in_timeframe,
-    Booking, InShutdown,
 };
 
 #[derive(Template)]
@@ -168,9 +168,10 @@ impl Event {
     }
 
     /// Is this event currently running?
+    /// NOTE: Checked by the UI only for styling purposes
     fn is_active(&self) -> bool {
         let current_time = Utc::now();
-        self.start_time <= current_time && current_time <= self.end_time
+        current_time >= self.start_time && current_time <= self.end_time
     }
 
     /// human readable start time for this event
@@ -226,9 +227,9 @@ async fn root(Extension(config): Extension<Arc<Config>>) -> impl IntoResponse {
     let mut headers = HeaderMap::new();
     headers.insert(header::SERVER, "axum".parse().expect("static string"));
     // get the current booking states
-    let start = Utc::now().naive_utc();
-    let end = start + TimeDelta::minutes(120);
-    let bookings = match get_bookings_in_timeframe(&config.db, start, end).await {
+    let currentTime = Utc::now().naive_utc();
+    let lookaheadTime = currentTime + TimeDelta::minutes(config.display.lead_time_min);
+    let bookings = match get_bookings_in_timeframe(&config.db, currentTime, lookaheadTime).await {
         Ok(x) => x,
         Err(e) => {
             let error_uuid = Uuid::new_v4();
@@ -247,7 +248,9 @@ async fn root(Extension(config): Extension<Arc<Config>>) -> impl IntoResponse {
         .collect::<Option<Vec<_>>>()
     else {
         let error_uuid = Uuid::new_v4();
-        warn!("Sending internal server error because there was a problem assigning bookings to rooms.");
+        warn!(
+            "Sending internal server error because there was a problem assigning bookings to rooms."
+        );
         warn!("Error-UUID: {error_uuid}");
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -265,7 +268,7 @@ async fn all_rooms_ics(Extension(config): Extension<Arc<Config>>) -> impl IntoRe
     headers.insert(header::SERVER, "axum".parse().expect("static string"));
     // get the current booking states
     let start = Utc::now().naive_utc();
-    let end = start + TimeDelta::minutes(120);
+    let end = start + TimeDelta::minutes(config.display.lead_time_min);
     let bookings = match get_bookings_in_timeframe(&config.db, start, end).await {
         Ok(x) => x,
         Err(e) => {
@@ -285,7 +288,9 @@ async fn all_rooms_ics(Extension(config): Extension<Arc<Config>>) -> impl IntoRe
         .collect::<Option<Vec<_>>>()
     else {
         let error_uuid = Uuid::new_v4();
-        warn!("Sending internal server error because there was a problem assigning bookings to rooms.");
+        warn!(
+            "Sending internal server error because there was a problem assigning bookings to rooms."
+        );
         warn!("Error-UUID: {error_uuid}");
         return (
             StatusCode::INTERNAL_SERVER_ERROR,

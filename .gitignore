@@ -2,4 +2,6 @@
 .bookings.db
 tailwindcss
 .env
+/tmp
+config.toml
 

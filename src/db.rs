@@ -1,6 +1,6 @@
 //! All the db-related functions
 
-use chrono::{format::StrftimeItems, NaiveDateTime, Timelike};
+use chrono::{NaiveDateTime, Timelike, format::StrftimeItems};
 use sqlx::{Pool, Sqlite};
 use tracing::info;
 
@@ -77,19 +77,19 @@ async fn get_all_bookings(db: &Pool<Sqlite>) -> Result<Vec<Booking>, DBError> {
 /// Order by start-date
 pub async fn get_bookings_in_timeframe(
     db: &Pool<Sqlite>,
-    start: NaiveDateTime,
-    end: NaiveDateTime,
+    currentTime: NaiveDateTime,
+    lookaheadTime: NaiveDateTime,
 ) -> Result<Vec<Booking>, DBError> {
     let fmt = StrftimeItems::new("%Y-%m-%dT%H:%M:%S");
-    let start_str = start.format_with_items(fmt.clone()).to_string();
-    let end_str = end.format_with_items(fmt.clone()).to_string();
+    let current_time_str = currentTime.format_with_items(fmt.clone()).to_string();
+    let lookahead_time_str = lookaheadTime.format_with_items(fmt.clone()).to_string();
     Ok(sqlx::query_as!(
         NaiveBooking,
         "SELECT booking_id, title, resource_id, start_time, end_time FROM bookings \
          WHERE start_time <= ? AND ? <= end_time
          ORDER BY start_time;",
-        end_str,
-        start_str,
+        lookahead_time_str,
+        current_time_str,
     )
     .fetch_all(db)
     .await
