@@ -1,11 +1,11 @@
-use std::{fs::read_to_string, path::Path};
+use std::{env, fs::read_to_string};
 
 use axum_server::tls_rustls::RustlsConfig;
 use serde::Deserialize;
 use sqlx::{Pool, Sqlite, SqlitePool};
 use tracing::{Level, event};
 
-use crate::{BOOKING_DATABASE_NAME, CONFIG_PATH};
+use crate::{BOOKING_DATABASE_NAME, DEFAULT_CONFIG_PATH};
 
 #[derive(Debug)]
 pub(crate) enum ConfigError {
@@ -55,6 +55,19 @@ pub(crate) struct WebConfig {
     pub(crate) tls_port: u16,
     pub(crate) rustls_config: Option<RustlsConfig>,
 }
+
+/*
+ * Allowing config path override for testing purposes
+ * can be done via '-c <path>'
+ */
+fn get_config_path() -> String {
+    let args: Vec<String> = env::args().collect();
+
+    args.windows(2)
+        .find(|window| window[0].starts_with("-c"))
+        .map_or(DEFAULT_CONFIG_PATH.to_string(), |window| window[1].clone())
+}
+
 impl WebConfig {
     async fn try_from_web_config_data(value: WebConfigData) -> Result<Self, ConfigError> {
         let do_tls = value.tls_cert_file.is_some() && value.tls_key_file.is_some();
@@ -123,7 +136,7 @@ impl Config {
     }
 
     pub async fn create() -> Result<Config, ConfigError> {
-        let path = Path::new(CONFIG_PATH);
+        let path = get_config_path();
         let content = read_to_string(path).map_err(ConfigError::ConfigFileRead)?;
         let config_data: ConfigData = toml::from_str(&content).map_err(ConfigError::TomlParse)?;
         Self::try_from_config_data(config_data).await
