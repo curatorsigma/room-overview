@@ -4,11 +4,11 @@ use std::{collections::HashMap, sync::Arc};
 
 use chrono::Utc;
 use itertools::Itertools;
-use reqwest::header;
+use reqwest::{Response, header};
 use serde::Deserialize;
 use tracing::{debug, info, trace, warn};
 
-use crate::{config::Config, db::DBError, Booking, InShutdown};
+use crate::{Booking, InShutdown, config::Config, db::DBError};
 // do not show bookings with this string in their description
 pub(crate) const DO_NOT_SHOW_MAGIC_STRING: &str = "NICHT_ANZEIGEN";
 
@@ -131,6 +131,12 @@ struct CTAppointmentResponse {
     data: FullAppointmentData,
 }
 
+#[derive(Debug)]
+struct BookingResult {
+    bookings: Vec<Booking>,
+    errors: Vec<CTApiError>,
+}
+
 /// A useless intermediate level struct
 #[derive(Debug, Deserialize)]
 struct FullAppointmentData {
@@ -150,6 +156,20 @@ struct Timeframe {
     end_date: String,
 }
 
+//TODO: DEBUG To Remove later
+fn debug_write_response(text: String) -> Result<(), Box<dyn std::error::Error>> {
+    let json_value: serde_json::Value = serde_json::from_str(&text)?;
+    let pretty_json = serde_json::to_string_pretty(&json_value)?;
+    let timestamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S_%.6f");
+    let filename = format!("response_{timestamp}.json");
+
+    let mut file = std::fs::File::create(&filename)?;
+    std::io::Write::write_all(&mut file, pretty_json.as_bytes())?;
+
+    println!("Saved JSON response: {filename}");
+    Ok(())
+}
+
 /// Get an appointment (Calendar-Entry) from CT by its ID
 ///
 /// Resource bookings that are linked to a calendar entry show the time of the calendar entry, not
@@ -161,7 +181,7 @@ struct Timeframe {
 ///     `calendar_id`: ID of the calendar
 ///     `day`: YYYY-mm-dd representation of the day on which to take the date for a repeating
 ///     appointment
-async fn get_appointment(
+async fn api_appointment_time(
     config: &Config,
     client: &reqwest::Client,
     appointment_id: i64,
@@ -200,6 +220,11 @@ async fn get_appointment(
             return Err(CTApiError::GetAppointments(e));
         }
     };
+
+    //STFO: why do we remove the current day??? I don't quite understand the purpose of this?
+    // -> why don't we need that value anymore?
+    // => What is this value even for, why does it have a value for different days?
+
     if let Some(mut calculated_dates) = response.data.calculated_dates {
         calculated_dates
             .remove(day)
@@ -212,15 +237,45 @@ async fn get_appointment(
     }
 }
 
+async fn validate_booking_response(
+    res: Result<Response, reqwest::Error>,
+) -> Result<CTBookingsResponse, CTApiError> {
+    match res {
+        Ok(x) => {
+            let text_res = x.text().await;
+            match text_res {
+                Ok(text) => {
+                    let deser_res: Result<CTBookingsResponse, _> = serde_json::from_str(&text);
+                    if let Ok(y) = deser_res {
+                        Ok(y)
+                    } else {
+                        warn!("There was an error parsing the return value from CT.");
+                        warn!("The complete text received was: {text}");
+                        Err(CTApiError::Deserialize)
+                    }
+                }
+                Err(e) => {
+                    warn!("There was an error reading the response from CT as utf-8: {e}");
+                    Err(CTApiError::Utf8Decode)
+                }
+            }
+        }
+        Err(e) => {
+            warn!("There was a problem getting a response from CT");
+            Err(CTApiError::GetBookings(e))
+        }
+    }
+}
+
 /// Bet all the relevant bookings in the given timeframe.
 ///
 /// This is the main CT API function, the rest are helpers to this one
-async fn get_relevant_bookings(
+async fn api_pull_bookings(
     config: &Config,
     client: &reqwest::Client,
     start_date: chrono::NaiveDate,
     end_date: chrono::NaiveDate,
-) -> Result<Vec<Booking>, CTApiError> {
+) -> Result<BookingResult, CTApiError> {
     let mut query_strings = config
         .rooms
         .iter()
@@ -233,37 +288,16 @@ async fn get_relevant_bookings(
     query_strings.push(("from", start_date.to_string()));
     query_strings.push(("to", end_date.to_string()));
     query_strings.push(("status_ids[]", "2".to_owned()));
-    let response = match client
+
+    let responseRaw = client
         .get(format!("https://{}/api/bookings", config.ct.host))
         .query(&query_strings)
         .send()
-        .await
-    {
-        Ok(x) => {
-            let text_res = x.text().await;
-            match text_res {
-                Ok(text) => {
-                    let deser_res: Result<CTBookingsResponse, _> = serde_json::from_str(&text);
-                    if let Ok(y) = deser_res {
-                        y
-                    } else {
-                        warn!("There was an error parsing the return value from CT.");
-                        warn!("The complete text received was: {text}");
-                        return Err(CTApiError::Deserialize);
-                    }
-                }
-                Err(e) => {
-                    warn!("There was an error reading the response from CT as utf-8: {e}");
-                    return Err(CTApiError::Utf8Decode);
-                }
-            }
-        }
-        Err(e) => {
-            warn!("There was a problem getting a response from CT");
-            return Err(CTApiError::GetBookings(e));
-        }
-    };
-    futures::future::join_all(
+        .await;
+
+    let response = validate_booking_response(responseRaw).await?;
+
+    let results = futures::future::join_all(
         response
             .data
             .into_iter()
@@ -288,8 +322,15 @@ async fn get_relevant_bookings(
                         .split('T')
                         .next()
                         .expect("Split always has a first element");
-                    let calendar_appointment =
-                        get_appointment(config, client, appointment_id, calendar_id, start_day).await?;
+                    let calendar_appointment = api_appointment_time(
+                        config,
+                        client,
+                        appointment_id,
+                        calendar_id,
+                        start_day,
+                    )
+                    .await?;
+
                     (
                         calendar_appointment.start_date,
                         calendar_appointment.end_date,
@@ -297,6 +338,7 @@ async fn get_relevant_bookings(
                 } else {
                     (x.calculated.start_date, x.calculated.end_date)
                 };
+
                 Ok::<Booking, CTApiError>(Booking {
                     title: x.base.title,
                     booking_id: x.base.id,
@@ -350,16 +392,30 @@ async fn get_relevant_bookings(
                 })
             }),
     )
-    .await
-    .into_iter()
-    .collect::<Result<Vec<_>, _>>()
+    .await;
+
+    // collect failed & successfull results into two groups
+    let (oks, failures): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+    let bookings = oks.into_iter().map(Result::unwrap).collect();
+    let errors = failures.into_iter().map(Result::unwrap_err).collect();
+    let result = BookingResult { bookings, errors };
+
+    Ok(result)
 }
 
-async fn get_bookings_into_db(config: Arc<Config>, client: &reqwest::Client) -> Result<(), GatherError> {
+async fn get_bookings_into_db(
+    config: Arc<Config>,
+    client: &reqwest::Client,
+) -> Result<(), GatherError> {
     let start = Utc::now().naive_utc().into();
     let end = start + chrono::TimeDelta::days(1);
     // get bookings from CT
-    let bookings_from_ct = get_relevant_bookings(&config, client, start, end).await?;
+    let bookingResult = api_pull_bookings(&config, client, start, end).await?;
+
+    for err in bookingResult.errors {
+        warn!("{err}");
+    }
+
     // get bookings from db
     let bookings_from_db = crate::db::get_bookings_in_timeframe(
         &config.db,
@@ -371,8 +427,8 @@ async fn get_bookings_into_db(config: Arc<Config>, client: &reqwest::Client) -> 
     // compare the two sources
     // add new bookings
     trace!("in db: {bookings_from_db:?}");
-    trace!("in ct: {bookings_from_ct:?}");
-    let new_bookings = bookings_from_ct.iter().filter(|b| {
+    trace!("in ct: {:?}", bookingResult.bookings);
+    let new_bookings = bookingResult.bookings.iter().filter(|b| {
         !bookings_from_db
             .iter()
             .any(|x| x.booking_id == b.booking_id)
@@ -387,11 +443,11 @@ async fn get_bookings_into_db(config: Arc<Config>, client: &reqwest::Client) -> 
     let deprecated_bookings = bookings_from_db
         .iter()
         .map(|b| b.booking_id)
-        .filter(|&id| !bookings_from_ct.iter().any(|x| x.booking_id == id));
+        .filter(|&id| !bookingResult.bookings.iter().any(|x| x.booking_id == id));
     crate::db::delete_bookings(&config.db, deprecated_bookings).await?;
 
     // Update bookings that have changed times in CT
-    let changed_bookings = bookings_from_ct.iter().filter(|b| {
+    let changed_bookings = bookingResult.bookings.iter().filter(|b| {
         bookings_from_db
             .iter()
             .any(|x| x.booking_id == b.booking_id && x != *b)
@@ -406,11 +462,19 @@ async fn get_bookings_into_db(config: Arc<Config>, client: &reqwest::Client) -> 
 /// auth header is also sent.
 fn create_client(config: &Config) -> Result<reqwest::Client, reqwest::Error> {
     let mut headers = header::HeaderMap::new();
-    headers.insert(header::ACCEPT, header::HeaderValue::from_static("application/json"));
-    let mut auth_value = header::HeaderValue::from_str(&format!("Login {}",config.ct.login_token)).expect("statically good header");
+    headers.insert(
+        header::ACCEPT,
+        header::HeaderValue::from_static("application/json"),
+    );
+    let mut auth_value = header::HeaderValue::from_str(&format!("Login {}", config.ct.login_token))
+        .expect("statically good header");
     auth_value.set_sensitive(true);
     headers.insert(header::AUTHORIZATION, auth_value);
-    reqwest::Client::builder().cookie_store(true).default_headers(headers).use_rustls_tls().build()
+    reqwest::Client::builder()
+        .cookie_store(true)
+        .default_headers(headers)
+        .use_rustls_tls()
+        .build()
 }
 
 /// Continuously pull Data from CT into the DB

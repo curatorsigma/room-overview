@@ -1,11 +1,12 @@
-#![allow(unused, non_snake_case)]
+#![allow(non_snake_case, clippy::too_many_lines)]
 
 use core::str::FromStr;
+use std::env;
 use std::sync::Arc;
 
 use chrono::Utc;
 
-use tracing::{debug, error, info};
+use tracing::{error, info};
 use tracing_subscriber::{EnvFilter, prelude::*};
 use tracing_subscriber::{filter, fmt::format::FmtSpan};
 
@@ -15,9 +16,7 @@ mod pull_from_ct;
 mod web;
 
 pub(crate) const BOOKING_DATABASE_NAME: &str = ".bookings.db";
-//FIXME: test only
-//pub(crate) const CONFIG_PATH: &str = "/etc/room-overview/config.toml";
-pub(crate) const CONFIG_PATH: &str = "config.toml";
+pub(crate) const DEFAULT_CONFIG_PATH: &str = "/etc/room-overview/config.toml";
 
 /// A single booking for a room
 #[derive(Debug, PartialEq)]
@@ -126,7 +125,10 @@ async fn main() -> Result<(), Box<dyn core::error::Error>> {
             .with_filter(level_filter),
     );
     tracing::subscriber::set_global_default(subscriber).expect("static tracing config");
-    debug!("Tracing enabled");
+
+    let version = env!("CARGO_PKG_VERSION");
+    let name = env!("CARGO_PKG_NAME");
+    tracing::info!("{name} v{version} started ...");
 
     // migrate the database
     sqlx::migrate!().run(&config.db).await?;
@@ -135,21 +137,24 @@ async fn main() -> Result<(), Box<dyn core::error::Error>> {
     let (tx, rx) = tokio::sync::watch::channel(InShutdown::No);
 
     // start the data-gatherer
-    //let gatherer_handle = tokio::spawn(pull_from_ct::keep_db_up_to_date(config.clone(), rx, tx.clone()));
+    let gatherer_handle = tokio::spawn(pull_from_ct::keep_db_up_to_date(
+        config.clone(),
+        rx,
+        tx.clone(),
+    ));
 
     // start the Signal handler
-    //let signal_handle = tokio::spawn(signal_handler(tx.subscribe(), tx.clone()));
+    let signal_handle = tokio::spawn(signal_handler(tx.subscribe(), tx.clone()));
 
     // start the web server
     let web_server = web::run_web_server(config.clone(), tx.subscribe(), tx.clone());
 
     // Join both tasks
-    //let (gather_res, signal_res, web_res) = tokio::join!(gatherer_handle, signal_handle, web_server,);
-    //let web_res = tokio::join!(web_server);
-    //gather_res?;
-    //signal_res??;
-
-    web_server.await;
+    let (gather_res, signal_res, web_res) =
+        tokio::join!(gatherer_handle, signal_handle, web_server,);
+    gather_res?;
+    signal_res??;
+    web_res?;
 
     Ok(())
 }

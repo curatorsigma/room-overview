@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "room-overview"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "askama",
  "askama_axum",
